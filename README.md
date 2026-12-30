@@ -8,6 +8,10 @@
 
 ---
 
+## System Architecture
+
+![Cache-Aware Linear Programming Routing Architecture for Claude Code](docs/screenshots/00_architecture_flow.png)
+
 ## How Automatic Model Routing Works (Without Manual Model Selection)
 
 Normally in Claude Code, you pick one model manually and every turn hits that model. **claude-lp-router** gives you **three practical, automatic ways** to route without ever breaking Claude Code's prompt prefix cache:

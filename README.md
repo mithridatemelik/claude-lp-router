@@ -62,6 +62,35 @@ Executed directly against authenticated `claude 2.1.49` comparing default `claud
 
 ---
 
+## Head-to-Head Benchmark Against Existing Open-Source Routers
+
+Reproducible via `python3 benchmarks/compare_open_source_routers.py` (executes real cloned upstream routers on the identical 15-prompt / 100-step coding sprint + evaluates numerical optimizers):
+
+| Router / Policy | Mechanism | 100-Step Sprint | Achieved SLA | Cache-Safe Main Thread? |
+|---|---|---:|---:|---|
+| `All-Fable 5.2` | Fixed max frontier | `$13.92` | `99.02%` | Yes |
+| `All-Opus 4.6` | Default Claude Code | `$7.48` | `97.39%` | Yes |
+| `tzachbon/claude-model-router-hook` *(cloned & executed)* | Local keyword/effort heuristics (`PreToolUse`) | `$6.80` | `97.04%` | Subagent only (`82%` Opus) |
+| `Luigigreco/claude-code-model-router` *(cloned & executed)* | Keyword/word-count `UserPromptSubmit` | `$4.80`* | `95.94%` | Advisory-only (`$7.48` unless obeyed) |
+| `All-Sonnet 4.6` | Fixed mid-tier | `$4.56` | `90.44%` | Yes *(misses `95%` SLA)* |
+| `alexei-led/claude-router` *(Dec 17 2026 report)* | External LLM classifier + table | `$15.69–$18.25` (40t) | `43–44/45` | Mid-thread switch paid `$4.05/$4.84` cache write |
+| `musistudio/claude-code-router` / `lm-sys/RouteLLM` | Multi-provider gateway / ML classifier | — | Uncertified | No Anthropic prefix-cache lock (`+78.5%` if mid-thread) |
+| **`claude-lp-router` (Exact LP / MILP / NLP)** | **Cache Lock + Log-Reliability Optimization** | **`$3.94`** | **`95.00%`** | **Strict Main-Thread Prefix Lock** |
+
+### Open & Pluggable Numerical Optimizers (LP vs. MILP vs. Direct NLP)
+
+Multiplicative task reliability $\prod_{i,m} P(i,m)^{N_i x_{i,m}} \ge T$ is a **non-linear constraint** in raw probability space. Taking $-\ln(\cdot)$ performs an exact monotonic transformation into a globally optimal Linear Program (`scipy.optimize.linprog`). To keep the repo scientifically open to alternative numerical optimization strategies, `compare_optimizers()` benchmarks all three side-by-side:
+
+| Numerical Optimizer | Formulation | 100-Step Cost | Achieved SLA | Solve Time |
+|---|---|---:|---:|---:|
+| **LP (`scipy.optimize.linprog` HiGHS)** | Exact log-linearized global relaxation | **`$3.94`** | **`95.00%`** | `< 2 ms` |
+| **MILP (`scipy.optimize.milp`)** | Exact discrete integer step counts | **`$3.95`** | **`95.01%`** | `~3 ms` |
+| **Direct NLP (`scipy.optimize.minimize` SLSQP)** | Raw multiplicative $\prod P^{N_i x} \ge 0.95$ | **`$3.94`** | **`95.00%`** | `~5 ms` |
+
+PRs testing correlated-failure NLP, convex latency-risk trade-offs, or contextual-bandit estimators against this exact baseline are explicitly welcome in [Issue #1](https://github.com/mithridatemelik/claude-lp-router/issues/1).
+
+---
+
 ## 60-Second Quickstart
 
 ```bash

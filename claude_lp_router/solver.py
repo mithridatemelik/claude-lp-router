@@ -8,8 +8,10 @@ subject to simplex bounds Sum_m x_{i,m} = 1, x_{i,m} >= 0.
 """
 from __future__ import annotations
 import math
+import time
 from typing import Any
-from scipy.optimize import linprog
+import numpy as np
+from scipy.optimize import Bounds, LinearConstraint, linprog, milp, minimize
 from .pricing import TIERS, TIER_ORDER, token_cost_usd
 
 DEFAULT_SPRINT_CLASSES = [
@@ -251,4 +253,86 @@ def solve_boundary_lp(
         "subagent_lp_cost_usd": round(subagent_lp, 2),
         "subagent_savings_pct": round((1.0 - subagent_lp / subagent_actual) * 100.0, 1) if subagent_actual else 0.0,
         "per_class": per_class_out,
+    }
+
+
+def compare_optimizers(
+    target_reliability: float = 0.95,
+    sprint_classes: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Compare three pluggable numerical optimization methods on the identical routing problem:
+
+    1. LP   (scipy.optimize.linprog, HiGHS): exact log-linearized global optimum (<1.5 ms).
+    2. MILP (scipy.optimize.milp): exact discrete integer step counts (no fractional splits).
+    3. NLP  (scipy.optimize.minimize, SLSQP): direct non-linear programming on Prod P^(N_i x) >= T.
+
+    Open interface: researchers can swap in correlated-failure NLP, convex latency penalties,
+    or contextual-bandit risk estimators while benchmarking against the exact LP lower bound.
+    """
+    classes = sprint_classes or DEFAULT_SPRINT_CLASSES
+    n_c, n_m = len(classes), len(TIER_ORDER)
+
+    # 1. Exact Log-Linearized LP
+    t0 = time.perf_counter()
+    lp_out = solve_sprint_lp(target_reliability=target_reliability, sprint_classes=classes)
+    lp_ms = (time.perf_counter() - t0) * 1000.0
+
+    # 2. Exact Discrete Integer MILP
+    c_step = np.array([_sprint_step_cost(cls, tid) for cls in classes for tid in TIER_ORDER])
+    r_step = np.array([-math.log(cls["perf"][tid][1]) for cls in classes for tid in TIER_ORDER])
+    A_eq = np.zeros((n_c, n_c * n_m))
+    b_eq = np.array([cls["steps"] for cls in classes], dtype=float)
+    for i in range(n_c):
+        A_eq[i, i * n_m : (i + 1) * n_m] = 1.0
+    t1 = time.perf_counter()
+    res_milp = milp(
+        c=c_step,
+        integrality=np.ones(n_c * n_m),
+        bounds=Bounds(0, np.repeat(b_eq, n_m)),
+        constraints=[
+            LinearConstraint(A_eq, b_eq, b_eq),
+            LinearConstraint(r_step.reshape(1, -1), -np.inf, -math.log(target_reliability)),
+        ],
+    )
+    milp_ms = (time.perf_counter() - t1) * 1000.0
+    milp_sla = math.exp(-float(r_step @ res_milp.x))
+
+    # 3. Direct Non-Linear Program (SLSQP on multiplicative Prod P_clean^(N_i * x) >= T)
+    c_frac = np.array([cls["steps"] * _sprint_step_cost(cls, tid) for cls in classes for tid in TIER_ORDER])
+    log_p_frac = np.array([cls["steps"] * math.log(cls["perf"][tid][1]) for cls in classes for tid in TIER_ORDER])
+    x0 = np.full(n_c * n_m, 1.0 / n_m)
+    cons: list[dict[str, Any]] = [
+        {"type": "ineq", "fun": lambda x: math.exp(float(log_p_frac @ x)) - target_reliability}
+    ]
+    for i in range(n_c):
+        cons.append({"type": "eq", "fun": lambda x, ii=i: float(np.sum(x[ii * n_m : (ii + 1) * n_m])) - 1.0})
+    t2 = time.perf_counter()
+    res_nlp = minimize(
+        lambda x: float(c_frac @ x),
+        x0,
+        method="SLSQP",
+        bounds=[(0.0, 1.0)] * (n_c * n_m),
+        constraints=cons,
+        options={"ftol": 1e-10, "maxiter": 500},
+    )
+    nlp_ms = (time.perf_counter() - t2) * 1000.0
+    nlp_sla = math.exp(float(log_p_frac @ res_nlp.x))
+
+    return {
+        "target_reliability": target_reliability,
+        "lp_highs": {
+            "cost_usd": lp_out["optimal_cost_usd"],
+            "achieved_reliability": lp_out["achieved_reliability"],
+            "solve_ms": round(lp_ms, 2),
+        },
+        "milp_integer": {
+            "cost_usd": round(float(res_milp.fun), 2),
+            "achieved_reliability": round(milp_sla, 4),
+            "solve_ms": round(milp_ms, 2),
+        },
+        "nlp_slsqp": {
+            "cost_usd": round(float(res_nlp.fun), 2),
+            "achieved_reliability": round(nlp_sla, 4),
+            "solve_ms": round(nlp_ms, 2),
+        },
     }

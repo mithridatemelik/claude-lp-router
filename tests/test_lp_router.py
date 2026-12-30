@@ -4,9 +4,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from claude_lp_router.hook import handle_pre_tool_use, render_statusline
+from claude_lp_router.hook import classify_subagent_task, handle_pre_tool_use, render_statusline
 from claude_lp_router.proxy import route_api_request_body
-from claude_lp_router.solver import solve_sprint_lp
+from claude_lp_router.solver import compare_optimizers, solve_sprint_lp
 from claude_lp_router.telemetry import audit_claude_projects
 
 
@@ -73,6 +73,28 @@ class TestClaudeLPRouter(unittest.TestCase):
         out_fresh, meta_fresh = route_api_request_body(fresh_req)
         self.assertEqual(meta_fresh["action"], "boundary_route")
         self.assertIn("haiku", out_fresh["model"])
+
+    def test_hook_fails_safe_on_architecture_refactor_and_ambiguous(self):
+        self.assertEqual(
+            classify_subagent_task("Design from scratch a distributed cache architecture with trade-offs", "Plan")["recommended_model"],
+            "opus",
+        )
+        self.assertEqual(
+            classify_subagent_task("Refactor pricing loader across solver.py, telemetry.py, and hook.py", "general-purpose")["recommended_model"],
+            "opus",
+        )
+        self.assertEqual(
+            classify_subagent_task("Help me think through this tricky customer request", "general-purpose")["recommended_model"],
+            "sonnet",
+        )
+
+    def test_lp_milp_and_direct_nlp_converge_to_same_optimum(self):
+        cmp = compare_optimizers(target_reliability=0.95)
+        self.assertAlmostEqual(cmp["lp_highs"]["cost_usd"], cmp["nlp_slsqp"]["cost_usd"], delta=0.02)
+        self.assertAlmostEqual(cmp["lp_highs"]["cost_usd"], cmp["milp_integer"]["cost_usd"], delta=0.03)
+        self.assertGreaterEqual(cmp["lp_highs"]["achieved_reliability"], 0.9499)
+        self.assertGreaterEqual(cmp["milp_integer"]["achieved_reliability"], 0.9499)
+        self.assertGreaterEqual(cmp["nlp_slsqp"]["achieved_reliability"], 0.9499)
 
 
 if __name__ == "__main__":

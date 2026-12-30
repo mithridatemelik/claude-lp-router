@@ -18,39 +18,49 @@ from typing import Any
 LEDGER_PATH = Path.home() / ".claude" / "lp-router-ledger.jsonl"
 
 LOOKUP_RE = re.compile(
-    r"\b(find|search|grep|glob|list|locate|inspect|read|explore|summarize|check status|count|inventory|audit files)\b",
+    r"\b(find|search|grep|glob|list|locate|inspect|read|explore|summarize|check\s+status|git\s+status|count|inventory|audit\s+files|rename|format|fix\s+typo)\b",
     re.I,
 )
 VERIFY_RE = re.compile(
-    r"\b(test|pytest|unittest|lint|typecheck|format|mypy|ruff|eslint|fix typo|rename|unit test|scaffold|migrate)\b",
+    r"\b(unit\s*tests?|unittest|pytest|tests?|lint|typecheck|mypy|ruff|eslint|verify|compile|build\s+gate|scaffold)\b",
+    re.I,
+)
+MULTI_FILE_RE = re.compile(
+    r"\b(refactor\w*|debug\w*|migrat\w*|multi-?file|across\s+[\w.,\s]+and\b|root\s+cause|memory\s+leak|regression|deadlock)\b",
     re.I,
 )
 DEEP_RE = re.compile(
-    r"\b(architect|security audit|prove|redesign|concurrency|distributed|refactor across|invariant|formal)\b",
+    r"\b(architect\w*|design\s+from\s+scratch|trade-?offs?|security\s+audit|prov[ei]\w*|redesign|concurrency|race\s+condition|distributed|invariant|formal|duality|strategy|irreversible|in-depth\s+analysis)\b",
     re.I,
 )
 
 EST_COST_BY_CLASS = {
-    "subagent_lookup_explore": {"recommended": "haiku",  "est_frontier_usd": 3.51, "est_lp_usd": 0.09},
-    "subagent_verified_exec":  {"recommended": "haiku",  "est_frontier_usd": 8.07, "est_lp_usd": 1.65},
+    "subagent_lookup_explore": {"recommended": "haiku",  "est_frontier_usd": 3.51,  "est_lp_usd": 0.09},
+    "subagent_verified_exec":  {"recommended": "haiku",  "est_frontier_usd": 8.07,  "est_lp_usd": 1.65},
+    "multi_file_refactor":     {"recommended": "opus",   "est_frontier_usd": 10.20, "est_lp_usd": 5.40},
     "deep_architecture":       {"recommended": "opus",   "est_frontier_usd": 12.40, "est_lp_usd": 12.40},
+    "ambiguous_fail_safe":     {"recommended": "sonnet", "est_frontier_usd": 8.07,  "est_lp_usd": 4.56},
 }
 
 
 def classify_subagent_task(prompt: str, subagent_type: str = "") -> dict[str, Any]:
     text = f"{subagent_type} {prompt}".strip()
-    if DEEP_RE.search(text):
+    st = subagent_type.strip().lower()
+    if st == "plan" or DEEP_RE.search(text):
         cls = "deep_architecture"
         reason = "Unverified/deep architecture choke-point -> keep on frontier tier (Opus)."
+    elif MULTI_FILE_RE.search(text):
+        cls = "multi_file_refactor"
+        reason = "Multi-file refactor/debugging boundary -> LP allocates frontier tier (Opus) to protect >=95% SLA."
     elif VERIFY_RE.search(text):
         cls = "subagent_verified_exec"
         reason = "Deterministically verifiable edit/test loop -> LP routes Haiku first + escalate only on test failure."
-    elif LOOKUP_RE.search(text) or subagent_type.lower() in ("explore", "search"):
+    elif st in ("explore", "search") or LOOKUP_RE.search(text):
         cls = "subagent_lookup_explore"
-        reason = "Read-only lookup/explore boundary (fresh context, 0 main-cache bust) -> LP routes Haiku 5.5 (-97.4% cost)."
+        reason = "Read-only lookup/explore boundary (fresh context, 0 main-cache bust) -> LP routes Haiku (-97.4% cost)."
     else:
-        cls = "subagent_verified_exec"
-        reason = "Scoped subagent boundary -> LP routes Haiku/Sonnet with exit-code verification gate."
+        cls = "ambiguous_fail_safe"
+        reason = "Ambiguous boundary without explicit verifier -> fail-safe to Sonnet (never blindly downgrade to Haiku)."
     info = EST_COST_BY_CLASS[cls]
     return {
         "task_class": cls,

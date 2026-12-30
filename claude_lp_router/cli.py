@@ -4,6 +4,8 @@ import argparse
 import json
 from pathlib import Path
 from .hook import render_statusline, run_hook_stdin
+from .proxy import serve_proxy
+from .runner import run_routed_claude
 from .solver import solve_sprint_lp
 from .telemetry import audit_claude_projects
 
@@ -41,7 +43,18 @@ def main(argv: list[str] | None = None) -> int:
     p_sim.add_argument("--sla", type=float, default=0.95, help="Target sprint reliability (default: 0.95)")
     p_sim.add_argument("--json", action="store_true", help="Output raw JSON")
 
-    sub.add_parser("hook", help="Claude Code PreToolUse hook entrypoint (reads JSON from stdin)")
+    p_run = sub.add_parser("run", help="Auto-route a live prompt via the real `claude` CLI + optional verification gate")
+    p_run.add_argument("prompt", help="Prompt to run via Claude Code")
+    p_run.add_argument("--verify-cmd", default=None, help="Deterministic test command (escalates model only on non-zero exit)")
+    p_run.add_argument("--max-budget-usd", type=float, default=0.50)
+
+    p_prx = sub.add_parser("proxy", help="Run transparent cache-preserving ANTHROPIC_BASE_URL local proxy")
+    p_prx.add_argument("--host", default="127.0.0.1")
+    p_prx.add_argument("--port", type=int, default=8787)
+
+    p_hk = sub.add_parser("hook", help="Claude Code PreToolUse hook entrypoint (auto-rewrites subagent model)")
+    p_hk.add_argument("--advisory-only", action="store_true", help="Advise without rewriting updatedInput.model")
+
     sub.add_parser("statusline", help="Render live Claude Code statusLine savings bar")
 
     p_ins = sub.add_parser("install-hook", help="Print Claude Code ~/.claude/settings.json hook snippet")
@@ -83,8 +96,17 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  [{row['steps']:2d} steps] {row['class']:45s} -> {row['mix']}")
         return 0
 
+    if args.cmd == "run":
+        res = run_routed_claude(args.prompt, verify_cmd=args.verify_cmd, max_budget_usd=args.max_budget_usd)
+        print(json.dumps(res, indent=2))
+        return 0 if res.get("status") == "ok" else 1
+
+    if args.cmd == "proxy":
+        serve_proxy(host=args.host, port=args.port)
+        return 0
+
     if args.cmd == "hook":
-        return run_hook_stdin()
+        return run_hook_stdin(enforce_model=not args.advisory_only)
 
     if args.cmd == "statusline":
         print(render_statusline())

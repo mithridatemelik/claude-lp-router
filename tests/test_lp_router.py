@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 
 from claude_lp_router.hook import handle_pre_tool_use, render_statusline
+from claude_lp_router.proxy import route_api_request_body
 from claude_lp_router.solver import solve_sprint_lp
 from claude_lp_router.telemetry import audit_claude_projects
 
@@ -20,7 +21,6 @@ class TestClaudeLPRouter(unittest.TestCase):
     def test_telemetry_audit_proves_cache_bust_vs_boundary_lp(self):
         with tempfile.TemporaryDirectory() as td:
             p = Path(td)
-            # 1 main session with 98% hot cache on opus
             main_log = p / "session_main.jsonl"
             main_log.write_text("\n".join(json.dumps({
                 "message": {
@@ -29,7 +29,6 @@ class TestClaudeLPRouter(unittest.TestCase):
                     "content": [{"type": "tool_use", "name": "Edit"}],
                 }
             }) for _ in range(100)) + "\n")
-            # 1 isolated explore subagent running on opus unnecessarily
             sub_dir = p / "session_main" / "subagents"
             sub_dir.mkdir(parents=True)
             (sub_dir / "agent-explore.jsonl").write_text("\n".join(json.dumps({
@@ -47,18 +46,33 @@ class TestClaudeLPRouter(unittest.TestCase):
             self.assertLess(lp["boundary_lp_cost_usd"], lp["actual_cost_usd"])
             self.assertGreater(lp["subagent_savings_pct"], 80.0)
 
-    def test_pretooluse_hook_and_statusline(self):
+    def test_pretooluse_hook_auto_rewrites_updated_input_model(self):
         with tempfile.TemporaryDirectory() as td:
             ledger = Path(td) / "ledger.jsonl"
             res = handle_pre_tool_use({
                 "tool_name": "Agent",
                 "tool_input": {"subagent_type": "Explore", "prompt": "Search and grep all config files"},
-            }, ledger_path=ledger)
+            }, ledger_path=ledger, enforce_model=True)
             self.assertTrue(res["continue"])
-            self.assertIn("haiku", res["hookSpecificOutput"]["additionalContext"].lower())
+            hso = res["hookSpecificOutput"]
+            self.assertEqual(hso["permissionDecision"], "allow")
+            self.assertEqual(hso["updatedInput"]["model"], "haiku")
             bar = render_statusline(ledger_path=ledger)
             self.assertIn("LP-Router: 1 routed", bar)
             self.assertIn("Main Cache INTACT", bar)
+
+    def test_proxy_locks_hot_cache_and_routes_fresh_boundary(self):
+        # Active mid-session thread (4 messages) -> MUST stay locked to opus!
+        active_req = {"model": "claude-opus-4-6", "messages": [{"role": "user", "content": "grep files"}] * 4}
+        out_active, meta_active = route_api_request_body(active_req)
+        self.assertEqual(meta_active["action"], "cache_lock")
+        self.assertEqual(out_active["model"], "claude-opus-4-6")
+
+        # Fresh isolated boundary (1 message lookup) -> MUST route to haiku automatically!
+        fresh_req = {"model": "claude-opus-4-6", "messages": [{"role": "user", "content": "Search and grep config files"}]}
+        out_fresh, meta_fresh = route_api_request_body(fresh_req)
+        self.assertEqual(meta_fresh["action"], "boundary_route")
+        self.assertIn("haiku", out_fresh["model"])
 
 
 if __name__ == "__main__":

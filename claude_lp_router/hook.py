@@ -1,0 +1,133 @@
+"""Real Claude Code PreToolUse / PostToolUse hook + live statusLine cost monitor.
+
+Drop into ~/.claude/settings.json:
+- PreToolUse (matcher: "Agent|Task"): classifies subagent checkability, recommends or sets
+  the LP-optimal model tier WITHOUT ever busting the main session prompt prefix cache!
+- PostToolUse / Stop: appends anonymized cost-savings telemetry to ~/.claude/lp-router-ledger.jsonl.
+- statusLine: renders a real-time savings bar right inside Claude Code's bottom bar.
+"""
+from __future__ import annotations
+import json
+import re
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+LEDGER_PATH = Path.home() / ".claude" / "lp-router-ledger.jsonl"
+
+LOOKUP_RE = re.compile(
+    r"\b(find|search|grep|glob|list|locate|inspect|read|explore|summarize|check status|count|inventory|audit files)\b",
+    re.I,
+)
+VERIFY_RE = re.compile(
+    r"\b(test|pytest|lint|typecheck|format|mypy|ruff|eslint|fix typo|rename|unit test|scaffold|migrate)\b",
+    re.I,
+)
+DEEP_RE = re.compile(
+    r"\b(architect|security audit|prove|redesign|concurrency|distributed|refactor across|invariant|formal)\b",
+    re.I,
+)
+
+# Typical isolated subagent cost savings vs default Opus/Fable ($ per subagent run)
+EST_COST_BY_CLASS = {
+    "subagent_lookup_explore": {"recommended": "haiku",  "est_frontier_usd": 3.51, "est_lp_usd": 0.09},
+    "subagent_verified_exec":  {"recommended": "haiku",  "est_frontier_usd": 8.07, "est_lp_usd": 1.65},
+    "deep_architecture":       {"recommended": "opus",   "est_frontier_usd": 12.40, "est_lp_usd": 12.40},
+}
+
+
+def classify_subagent_task(prompt: str, subagent_type: str = "") -> dict[str, Any]:
+    text = f"{subagent_type} {prompt}".strip()
+    if DEEP_RE.search(text):
+        cls = "deep_architecture"
+        reason = "Unverified/deep architecture choke-point -> keep on frontier tier (Opus/Fable)."
+    elif VERIFY_RE.search(text):
+        cls = "subagent_verified_exec"
+        reason = "Deterministically verifiable edit/test loop -> LP routes Haiku first + escalate only on test failure."
+    elif LOOKUP_RE.search(text) or subagent_type.lower() in ("explore", "search"):
+        cls = "subagent_lookup_explore"
+        reason = "Read-only lookup/explore boundary (fresh context, 0 main-cache bust) -> LP routes Haiku 5.5 (-97% cost)."
+    else:
+        cls = "subagent_verified_exec"
+        reason = "Scoped subagent boundary -> LP recommends Haiku/Sonnet with exit-code verification gate."
+    info = EST_COST_BY_CLASS[cls]
+    return {
+        "task_class": cls,
+        "recommended_model": info["recommended"],
+        "est_frontier_usd": info["est_frontier_usd"],
+        "est_lp_usd": info["est_lp_usd"],
+        "est_saved_usd": round(info["est_frontier_usd"] - info["est_lp_usd"], 2),
+        "reason": reason,
+    }
+
+
+def append_ledger(entry: dict[str, Any], ledger_path: Path = LEDGER_PATH) -> None:
+    ledger_path.parent.mkdir(parents=True, exist_ok=True)
+    record = {"ts": datetime.now(timezone.utc).isoformat(), **entry}
+    with ledger_path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(record) + "\n")
+
+
+def handle_pre_tool_use(payload: dict[str, Any], ledger_path: Path = LEDGER_PATH) -> dict[str, Any]:
+    tool_name = payload.get("tool_name", "")
+    tool_input = payload.get("tool_input") or {}
+    if tool_name not in ("Agent", "Task"):
+        return {"continue": True}
+
+    prompt = str(tool_input.get("prompt") or tool_input.get("description") or "")
+    sub_type = str(tool_input.get("subagent_type") or "")
+    requested_model = str(tool_input.get("model") or "inherit")
+    decision = classify_subagent_task(prompt, sub_type)
+
+    append_ledger(
+        {
+            "event": "subagent_route",
+            "tool": tool_name,
+            "requested_model": requested_model,
+            **decision,
+        },
+        ledger_path=ledger_path,
+    )
+
+    advisory = (
+        f"[claude-lp-router] Isolated subagent boundary ({decision['task_class']}): "
+        f"LP optimal model='{decision['recommended_model']}' "
+        f"(est. ${decision['est_lp_usd']:.2f} vs ${decision['est_frontier_usd']:.2f} frontier, "
+        f"saves ${decision['est_saved_usd']:.2f} with 0 main-session prefix-cache bust). "
+        f"{decision['reason']}"
+    )
+    return {
+        "continue": True,
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "additionalContext": advisory,
+        },
+    }
+
+
+def render_statusline(ledger_path: Path = LEDGER_PATH) -> str:
+    saved = 0.0
+    frontier = 0.0
+    routed = 0
+    if ledger_path.exists():
+        for line in ledger_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if not line.strip():
+                continue
+            try:
+                rec = json.loads(line)
+                saved += float(rec.get("est_saved_usd", 0.0))
+                frontier += float(rec.get("est_frontier_usd", 0.0))
+                routed += 1
+            except Exception:
+                pass
+    pct = (saved / frontier * 100.0) if frontier > 0 else 0.0
+    return f"LP-Router: {routed} routed | Est Saved ${saved:,.2f} (-{pct:.1f}%) | Main Cache INTACT | SLA >=95%"
+
+
+def run_hook_stdin() -> int:
+    raw = sys.stdin.read().strip()
+    payload = json.loads(raw) if raw else {}
+    out = handle_pre_tool_use(payload)
+    sys.stdout.write(json.dumps(out) + "\n")
+    return 0

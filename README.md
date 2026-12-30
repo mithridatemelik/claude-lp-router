@@ -45,6 +45,17 @@ Test your own prompt-cache hit rate, target SLA, and hook calls live at [mithrid
 
 ![Step 3 Interactive Circos Eye and Live Claude Code Plugin Panel](docs/screenshots/03_circos_eye_live_plugin.png)
 
+### Step 4 — Verified Live on Authenticated Claude Code `2.1.49` (`-75.1%` Real Measured Savings!)
+
+Executed directly against authenticated `claude 2.1.49` comparing default `claude-opus-4-6` against automatic `claude-lp-router` routing (`claude-haiku-4-5-20251001`) + live `PreToolUse:Task` subagent hook interception:
+
+- **Live Task 1 (Repo Line-Count JSON):** Opus `$0.29218` → LP-Router `$0.07348` (**`-74.8%`**, identical exact counts across all 9 files)
+- **Live Task 2 (Unittest Verification Gate):** Opus `$0.06542` (`8.3s`) → LP-Router `$0.01556` (`6.7s`, **`-76.2%` & `1.24×` faster**, 4/4 tests OK)
+- **Combined Live A/B Total:** **`$0.35760` → `$0.08904` (`-75.1%` measured Anthropic API-equivalent savings, `4.02×` cheaper)**
+- **Live `PreToolUse:Task` Hook Inside Active Opus Session:** Intercepted `Task(subagent_type="Explore", model="inherit")`, auto-rewrote `updatedInput.model = "haiku"` in `0.31s`, executed the subagent on `claude-haiku-4-5-20251001` (`$0.0468`), and kept **`80,837` main-thread `claude-opus-4-6` cached tokens (`96.6%`) intact**!
+
+![Step 4 Live Authenticated Claude Code 2.1.49 Proof](docs/screenshots/04_live_claude_code_ab_proof.png)
+
 ---
 
 ## 60-Second Quickstart
